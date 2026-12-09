@@ -5,6 +5,7 @@ mod dnw;
 mod eub;
 mod fastboot;
 mod fastbootd;
+mod fbflash;
 mod fbpk;
 mod fetch;
 mod firmware;
@@ -115,6 +116,47 @@ enum Cmd {
     /// that the patched fastbootd came up. Nothing is flashed; a reboot
     /// undoes it.
     Fastbootd(fastbootd::FastbootdArgs),
+    /// Direct-USB fastboot write: send `download:` + `flash:<partition>`
+    /// straight to the phone's bulk endpoints, bypassing the host
+    /// `fastboot` binary (which refuses to flash when `getvar:unlocked`
+    /// comes back unparseable — the "error getting device locked state
+    /// -1" path). The ABL still decides whether to accept the write;
+    /// this just removes the client-side gate so you can see what the
+    /// phone itself says. Repeat per partition.
+    Flash(FlashArgs),
+    /// Direct-USB fastboot `getvar`: print one or all variables the
+    /// phone's fastboot engine reports, again without going through the
+    /// host binary.
+    Getvar(GetvarArgs),
+}
+
+#[derive(Args)]
+struct FlashArgs {
+    /// Partition name as the phone knows it: `abl`, `bl31`, `bootloader`,
+    /// `boot_a`, `vbmeta`, and so on. No slot translation is done.
+    partition: String,
+    /// Image file to write, as `.img` (not a ZIP). Use `pixel-restore
+    /// unpack <bootloader-*.img> --out <dir>` to carve the stages out
+    /// of a factory bootloader.img first.
+    image: PathBuf,
+    /// USB serial of the phone, when more than one is in fastboot.
+    #[arg(long, short)]
+    serial: Option<String>,
+    /// After the flash succeeds, send `reboot-bootloader` so the phone
+    /// re-reads its (freshly written) bootloader from storage. Use this
+    /// at the end of a batch, not between partitions.
+    #[arg(long)]
+    reboot: bool,
+}
+
+#[derive(Args)]
+struct GetvarArgs {
+    /// Variable to query. `all` dumps every variable the phone exposes.
+    #[arg(default_value = "all")]
+    var: String,
+    /// USB serial of the phone, when more than one is in fastboot.
+    #[arg(long, short)]
+    serial: Option<String>,
 }
 
 #[derive(Args)]
@@ -270,7 +312,28 @@ fn run() -> Result<()> {
         Cmd::RepairModem(args) => repair_modem(args),
         Cmd::Titan(args) => titan::run(args),
         Cmd::Fastbootd(args) => fastbootd::run(args),
+        Cmd::Flash(args) => flash_cmd(args),
+        Cmd::Getvar(args) => getvar_cmd(args),
     }
+}
+
+fn flash_cmd(args: FlashArgs) -> Result<()> {
+    let dev = fbflash::open(args.serial.as_deref())?;
+    println!("fastboot device: serial {}", dev.serial);
+    dev.flash(&args.partition, &args.image)?;
+    if args.reboot {
+        println!("reboot-bootloader");
+        dev.reboot_bootloader()?;
+    }
+    Ok(())
+}
+
+fn getvar_cmd(args: GetvarArgs) -> Result<()> {
+    let dev = fbflash::open(args.serial.as_deref())?;
+    println!("fastboot device: serial {}", dev.serial);
+    let out = dev.getvar(&args.var)?;
+    println!("{}: {out}", args.var);
+    Ok(())
 }
 
 fn fetch_cmd(
@@ -714,33 +777,28 @@ fn boot(args: BootArgs) -> Result<()> {
             (_, Some(path)) => Some(("given".to_string(), packs::load(path, "")?)),
             _ => None,
         };
-        if let Some((name, mut images)) = loaded {
+        if let Some((name, images)) = loaded {
             let mut names: Vec<_> = images.keys().cloned().collect();
             names.sort();
             println!("recovery pack {name}: {}", names.join(" "));
             if let Some(m) = pack_model.filter(|m| m.support == devices::Support::SiblingPack) {
-                // The gs201 pack's ABL is cloudripper's (panther/cheetah);
-                // lynx/felix/tangorpro have their own. With a factory image
-                // under it, drop the pack's ABL so the device's own ABL
-                // wins. Otherwise the phone hangs silently after BL3B,
-                // when BL31 hands off to a bootloader built for a sibling.
-                if pack.is_some() && images.remove("abl").is_some() {
-                    println!(
-                        "  using the {} factory image's ABL instead of the \
-                         sibling pack's (its ABL is for a different phone); \
-                         every other pack image still wins over --image.",
-                        m.codename
-                    );
-                } else {
-                    println!(
-                        "  note: this pack was built for a sibling of the {}; its ABL \
-                         is for a different phone and the loaded chain can hang after \
-                         BL3B. Pass the {} factory image with --image (the pack's ABL \
-                         will be dropped so the factory one is served), or override \
-                         single stages with --stage.",
-                        m.name, m.codename
-                    );
-                }
+                // The chain is self-verifying: this pack's BL31 (and BL2)
+                // are built against the sibling's ABL key, so serving the
+                // target's own ABL under the pack's BL31 is silently
+                // rejected and the phone hangs after ABL. A single-stage
+                // ABL swap doesn't work; lynx/felix/tangorpro need a
+                // self-consistent lynx/felix/tangorpro chain, which no
+                // public USB-bootable pack carries yet.
+                println!(
+                    "  note: this pack was built for a sibling of the {}; its \
+                     later stages run against a different-phone ABL. The phone \
+                     will most likely hang after BL3B (BL31 hands off to a \
+                     bootloader for the sibling and never returns), and \
+                     overriding single stages with --stage is likely to break \
+                     the AVB chain from the pack's earlier stages — the pack's \
+                     BL31 only verifies the pack's ABL, not the factory one.",
+                    m.name
+                );
             }
             files.extend(images);
         }

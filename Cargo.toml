@@ -14,6 +14,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crc32fast = "1"
 flate2 = "1"
+rusb = "0.9"
 serialport = { version = "4", default-features = false }
 sha2 = "0.10"
 # No gzip: dl.google.com gzips the factory ZIP on request, which hides its
