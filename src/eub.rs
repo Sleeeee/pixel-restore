@@ -411,7 +411,7 @@ fn send(port: &mut dyn Link, payload: &[u8], checksum: Checksum) -> Result<()> {
     let frame = dnw::upload_frame(payload, checksum);
     for chunk in frame.chunks(WRITE_BLOCK) {
         port.write_all(chunk)?;
-        port.flush()?;
+        // port.flush()?;
     }
     Ok(())
 }

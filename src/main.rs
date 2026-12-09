@@ -714,18 +714,33 @@ fn boot(args: BootArgs) -> Result<()> {
             (_, Some(path)) => Some(("given".to_string(), packs::load(path, "")?)),
             _ => None,
         };
-        if let Some((name, images)) = loaded {
+        if let Some((name, mut images)) = loaded {
             let mut names: Vec<_> = images.keys().cloned().collect();
             names.sort();
             println!("recovery pack {name}: {}", names.join(" "));
             if let Some(m) = pack_model.filter(|m| m.support == devices::Support::SiblingPack) {
-                println!(
-                    "  note: this pack was built for a sibling of the {}; its later stages \
-                     may not run on it. Layer the {} factory image under it with --image \
-                     to serve those instead (pack images win where both exist; override \
-                     single stages with --stage).",
-                    m.name, m.codename
-                );
+                // The gs201 pack's ABL is cloudripper's (panther/cheetah);
+                // lynx/felix/tangorpro have their own. With a factory image
+                // under it, drop the pack's ABL so the device's own ABL
+                // wins. Otherwise the phone hangs silently after BL3B,
+                // when BL31 hands off to a bootloader built for a sibling.
+                if pack.is_some() && images.remove("abl").is_some() {
+                    println!(
+                        "  using the {} factory image's ABL instead of the \
+                         sibling pack's (its ABL is for a different phone); \
+                         every other pack image still wins over --image.",
+                        m.codename
+                    );
+                } else {
+                    println!(
+                        "  note: this pack was built for a sibling of the {}; its ABL \
+                         is for a different phone and the loaded chain can hang after \
+                         BL3B. Pass the {} factory image with --image (the pack's ABL \
+                         will be dropped so the factory one is served), or override \
+                         single stages with --stage.",
+                        m.name, m.codename
+                    );
+                }
             }
             files.extend(images);
         }
